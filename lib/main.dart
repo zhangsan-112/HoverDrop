@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'engine/transfer_engine.dart';
@@ -87,6 +88,49 @@ class HoverDropShell extends StatefulWidget {
 class _HoverDropShellState extends State<HoverDropShell> {
   // 0: 首页, 1: 传输任务, 2: 文件管理, 3: 网络测速, 4: 设备管理, 5: 设置
   int _activeIndex = 0;
+  int _lastSeenTextSeq = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastSeenTextSeq = widget.engine.receivedTextSeq;
+    widget.engine.addListener(_onEngineChanged);
+  }
+
+  @override
+  void dispose() {
+    widget.engine.removeListener(_onEngineChanged);
+    super.dispose();
+  }
+
+  void _onEngineChanged() {
+    if (!mounted) return;
+    final seq = widget.engine.receivedTextSeq;
+    if (seq > _lastSeenTextSeq) {
+      _lastSeenTextSeq = seq;
+      final latest = widget.engine.textMessages.isNotEmpty
+          ? widget.engine.textMessages.first
+          : null;
+      if (latest != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 5),
+            content: Text(
+              '收到文本 (${latest.peerName}): ${latest.text}',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            action: SnackBarAction(
+              label: '复制',
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: latest.text));
+              },
+            ),
+          ),
+        );
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -392,6 +436,22 @@ class _HoverDropShellState extends State<HoverDropShell> {
                   SizedBox(
                     width: double.infinity,
                     height: 46,
+                    child: FilledButton.tonalIcon(
+                      style: FilledButton.styleFrom(
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                      ),
+                      onPressed: () => showSendTextDialog(context, eng),
+                      icon: const Icon(Icons.text_fields_rounded),
+                      label: const Text('发送纯文本 / 剪贴板',
+                          style: TextStyle(fontWeight: FontWeight.w600)),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 46,
                     child: OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
                         side: BorderSide(
@@ -434,27 +494,46 @@ class _HoverDropShellState extends State<HoverDropShell> {
           children: [
             Expanded(
               child: GradientActionButton(
-                label: eng.isSending ? '传输中...' : '发送文件',
+                label: eng.isSending ? '传输中...' : '发文件',
                 icon: Icons.send_rounded,
                 height: 46,
                 onPressed: eng.isSending ? null : eng.pickAndSendFiles,
               ),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: 8),
             Expanded(
               child: SizedBox(
                 height: 46,
-                child: OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
+                child: FilledButton.tonalIcon(
+                  style: FilledButton.styleFrom(
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16),
                     ),
                   ),
-                  onPressed: eng.isTransferring
-                      ? null
-                      : () => eng.runNetworkSpeedTest(),
-                  icon: const Icon(Icons.speed_rounded, size: 19),
-                  label: Text(eng.isSpeedTesting ? '测速中...' : '网络测速'),
+                  onPressed: () => showSendTextDialog(context, eng),
+                  icon: const Icon(Icons.text_fields_rounded, size: 19),
+                  label: const Text('发文本'),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            SizedBox(
+              height: 46,
+              child: OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                ),
+                onPressed: eng.isTransferring
+                    ? null
+                    : () => eng.runNetworkSpeedTest(),
+                child: Icon(
+                  eng.isSpeedTesting
+                      ? Icons.hourglass_top_rounded
+                      : Icons.speed_rounded,
+                  size: 20,
                 ),
               ),
             ),

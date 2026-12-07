@@ -212,8 +212,141 @@ Future<void> previewSavedFileDialog(
   );
 }
 
+Future<void> showSendTextDialog(BuildContext context, TransferEngine engine,
+    {String? initialText}) async {
+  final ctrl = TextEditingController(text: initialText ?? '');
+  int charCount = ctrl.text.length;
+
+  await showDialog<void>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setDlgState) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.text_fields_rounded, color: HoverColors.primary),
+            SizedBox(width: 8),
+            Text('发送纯文本 / 剪贴板'),
+          ],
+        ),
+        content: SizedBox(
+          width: 480,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '目标: ${engine.displayTargetName} (${engine.selectedIp ?? "未连接"})',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: HoverColors.mutedOf(ctx),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: ctrl,
+                maxLines: 6,
+                minLines: 4,
+                autofocus: true,
+                onChanged: (v) => setDlgState(() => charCount = v.length),
+                decoration: InputDecoration(
+                  hintText: '输入或粘贴要发送的文字、链接、代码片段...',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    '$charCount 字',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: HoverColors.mutedOf(ctx),
+                    ),
+                  ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      TextButton.icon(
+                        onPressed: () async {
+                          final data = await Clipboard.getData('text/plain');
+                          final clip = data?.text ?? '';
+                          if (clip.isNotEmpty) {
+                            ctrl.text = clip;
+                            ctrl.selection = TextSelection.collapsed(
+                                offset: clip.length);
+                            setDlgState(() => charCount = clip.length);
+                          }
+                        },
+                        icon: const Icon(Icons.content_paste_rounded, size: 17),
+                        label: const Text('粘贴剪贴板'),
+                      ),
+                      TextButton(
+                        onPressed: () {
+                          ctrl.clear();
+                          setDlgState(() => charCount = 0);
+                        },
+                        child: const Text('清空'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          TextButton.icon(
+            onPressed: charCount == 0
+                ? null
+                : () async {
+                    final text = ctrl.text;
+                    await engine.saveTextAsFile(text);
+                    if (ctx.mounted) Navigator.pop(ctx);
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('已保存为 .txt 文件到 App 内')),
+                      );
+                    }
+                  },
+            icon: const Icon(Icons.save_outlined, size: 17),
+            label: const Text('存为 .txt'),
+          ),
+          FilledButton.icon(
+            onPressed: charCount == 0
+                ? null
+                : () async {
+                    final text = ctrl.text;
+                    final ok = await engine.sendText(text);
+                    if (ctx.mounted) Navigator.pop(ctx);
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(ok
+                              ? '已极速发送文本 ($charCount 字)'
+                              : engine.statusLog),
+                        ),
+                      );
+                    }
+                  },
+            icon: const Icon(Icons.send_rounded, size: 17),
+            label: const Text('立即发送'),
+          ),
+        ],
+      ),
+    ),
+  );
+  ctrl.dispose();
+}
+
 // ============================================================================
-// 1. 传输任务页（进行中 / 已完成 / 失败）
+// 1. 传输任务页（进行中 / 已完成 / 失败 / 纯文本）
 // ============================================================================
 class TransferTasksPage extends StatefulWidget {
   final TransferEngine engine;
@@ -225,7 +358,7 @@ class TransferTasksPage extends StatefulWidget {
 }
 
 class _TransferTasksPageState extends State<TransferTasksPage> {
-  int _tab = 0; // 0: 进行中, 1: 已完成, 2: 失败
+  int _tab = 0; // 0: 进行中, 1: 已完成, 2: 失败, 3: 纯文本
 
   @override
   Widget build(BuildContext context) {
@@ -252,11 +385,22 @@ class _TransferTasksPageState extends State<TransferTasksPage> {
                       color: HoverColors.titleOf(context),
                     ),
                   ),
-                  GradientActionButton(
-                    label: '发送文件',
-                    icon: Icons.upload_rounded,
-                    height: 38,
-                    onPressed: eng.isSending ? null : eng.pickAndSendFiles,
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () => showSendTextDialog(context, eng),
+                        icon: const Icon(Icons.text_fields_rounded, size: 18),
+                        label: const Text('发纯文本'),
+                      ),
+                      const SizedBox(width: 8),
+                      GradientActionButton(
+                        label: '发送文件',
+                        icon: Icons.upload_rounded,
+                        height: 38,
+                        onPressed: eng.isSending ? null : eng.pickAndSendFiles,
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -266,6 +410,7 @@ class _TransferTasksPageState extends State<TransferTasksPage> {
                   '进行中 ($activeCount)',
                   '已完成 (${doneList.length})',
                   '失败 (${failList.length})',
+                  '纯文本 (${eng.textMessages.length})',
                 ],
                 selectedIndex: _tab,
                 onChanged: (i) => setState(() => _tab = i),
@@ -275,24 +420,128 @@ class _TransferTasksPageState extends State<TransferTasksPage> {
                 _buildOngoingSection(context, eng, activeCount)
               else if (_tab == 1)
                 _buildHistoryList(context, eng, doneList, emptyText: '暂无已完成任务')
+              else if (_tab == 2)
+                _buildHistoryList(context, eng, failList, emptyText: '暂无失败记录')
               else
-                _buildHistoryList(context, eng, failList, emptyText: '暂无失败记录'),
+                _buildTextMessagesList(context, eng),
               const SizedBox(height: 12),
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
                   OutlinedButton.icon(
-                    onPressed: eng.transferHistory.isEmpty
-                        ? null
-                        : eng.clearHistory,
+                    onPressed: _tab == 3
+                        ? (eng.textMessages.isEmpty
+                            ? null
+                            : eng.clearTextMessages)
+                        : (eng.transferHistory.isEmpty
+                            ? null
+                            : eng.clearHistory),
                     icon: const Icon(Icons.cleaning_services_outlined, size: 17),
-                    label: const Text('全部清除'),
+                    label: Text(_tab == 3 ? '清空文本记录' : '全部清除'),
                   ),
                 ],
               ),
             ],
           ),
         ),
+      ],
+    );
+  }
+
+  Widget _buildTextMessagesList(BuildContext context, TransferEngine eng) {
+    if (eng.textMessages.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 20),
+        child: Center(
+          child: Text(
+            '暂无纯文本消息，点击右上角「发纯文本」即可互传文字',
+            style: TextStyle(color: HoverColors.mutedOf(context)),
+          ),
+        ),
+      );
+    }
+    return Column(
+      children: [
+        for (final msg in eng.textMessages)
+          Container(
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: HoverColors.pillBlueBg(context).withValues(alpha: 0.45),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    StatusPill(
+                      text: msg.isOutgoing
+                          ? '发给 ${msg.peerName}'
+                          : '来自 ${msg.peerName}',
+                      bgColor: msg.isOutgoing
+                          ? HoverColors.pillBlueBg(context)
+                          : HoverColors.pillGreenBg(context),
+                      fgColor: msg.isOutgoing
+                          ? HoverColors.primary
+                          : HoverColors.pillGreenFg(context),
+                    ),
+                    Text(
+                      '${msg.timestamp.hour.toString().padLeft(2, '0')}:${msg.timestamp.minute.toString().padLeft(2, '0')}:${msg.timestamp.second.toString().padLeft(2, '0')}',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: HoverColors.mutedOf(context),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                SelectableText(
+                  msg.text,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    color: HoverColors.titleOf(context),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton.icon(
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: msg.text));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('已复制到剪贴板')),
+                        );
+                      },
+                      icon: const Icon(Icons.copy_rounded, size: 16),
+                      label: const Text('复制'),
+                    ),
+                    TextButton.icon(
+                      onPressed: () async {
+                        final entry = await eng.saveTextAsFile(msg.text);
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                                content: Text('已保存到 App 内: ${entry.name}')),
+                          );
+                        }
+                      },
+                      icon: const Icon(Icons.save_alt_rounded, size: 16),
+                      label: const Text('存为 .txt'),
+                    ),
+                    TextButton.icon(
+                      onPressed: () => showSendTextDialog(context, eng,
+                          initialText: msg.text),
+                      icon: const Icon(Icons.send_rounded, size: 16),
+                      label: const Text('转发'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
       ],
     );
   }

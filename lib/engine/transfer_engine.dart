@@ -114,6 +114,20 @@ class SavedFileEntry {
   });
 }
 
+class TextMessageRecord {
+  final String text;
+  final String peerName;
+  final bool isOutgoing;
+  final DateTime timestamp;
+
+  TextMessageRecord({
+    required this.text,
+    required this.peerName,
+    required this.isOutgoing,
+    required this.timestamp,
+  });
+}
+
 class TransferTaskRecord {
   final String fileName;
   final int totalBytes;
@@ -163,6 +177,8 @@ class TransferEngine extends ChangeNotifier with WidgetsBindingObserver {
   String saveDirPath = '初始化中...';
   List<SavedFileEntry> savedFiles = [];
   final List<TransferTaskRecord> transferHistory = [];
+  final List<TextMessageRecord> textMessages = [];
+  int receivedTextSeq = 0;
 
   // 实时传输与测速状态
   bool isSending = false;
@@ -224,6 +240,11 @@ class TransferEngine extends ChangeNotifier with WidgetsBindingObserver {
 
   void clearHistory() {
     transferHistory.clear();
+    _safeNotify();
+  }
+
+  void clearTextMessages() {
+    textMessages.clear();
     _safeNotify();
   }
 
@@ -507,6 +528,56 @@ class TransferEngine extends ChangeNotifier with WidgetsBindingObserver {
         request.response.add(chunk);
       }
       await request.response.close();
+      return;
+    }
+
+    if (request.method == 'POST' && request.uri.path == '/text') {
+      try {
+        final rawBody = await utf8.decoder.bind(request).join();
+        String text = rawBody;
+        String sender = request.connectionInfo?.remoteAddress.address ?? '对端设备';
+        try {
+          final map = jsonDecode(rawBody) as Map<String, dynamic>;
+          text = (map['text'] as String?) ?? rawBody;
+          sender = (map['sender'] as String?) ?? sender;
+        } catch (_) {}
+
+        if (text.isNotEmpty) {
+          textMessages.insert(
+            0,
+            TextMessageRecord(
+              text: text,
+              peerName: sender,
+              isOutgoing: false,
+              timestamp: DateTime.now(),
+            ),
+          );
+          transferHistory.insert(
+            0,
+            TransferTaskRecord(
+              fileName: '纯文本 (${text.length} 字)',
+              totalBytes: utf8.encode(text).length,
+              isUpload: false,
+              success: true,
+              durationSec: 0.01,
+              avgMBps: 0.0,
+              timestamp: DateTime.now(),
+            ),
+          );
+          receivedTextSeq++;
+          statusLog = '收到来自 $sender 的纯文本 (${text.length} 字)';
+          _safeNotify();
+        }
+        request.response
+          ..statusCode = HttpStatus.ok
+          ..write('OK');
+        await request.response.close();
+      } catch (e) {
+        request.response
+          ..statusCode = HttpStatus.badRequest
+          ..write(e.toString());
+        await request.response.close();
+      }
       return;
     }
 
@@ -983,6 +1054,86 @@ class TransferEngine extends ChangeNotifier with WidgetsBindingObserver {
     if (files.isEmpty) return;
 
     await sendFileList(targetIp, files);
+  }
+
+  /// 发送纯文本 / 剪贴板片段到对端
+  Future<bool> sendText(String text, {String? targetIpOverride}) async {
+    final trimmed = text;
+    if (trimmed.isEmpty) return false;
+    final targetIp = targetIpOverride ?? selectedIp;
+    if (targetIp == null || targetIp.isEmpty) {
+      statusLog = '未发现可用设备，请确认双端处于同一 Wi-Fi 或热点';
+      _safeNotify();
+      await triggerImmediateDiscovery();
+      return false;
+    }
+
+    final client = _httpClient!;
+    final bytes = utf8.encode(jsonEncode({
+      'text': trimmed,
+      'sender': Platform.localHostname,
+      'ts': DateTime.now().millisecondsSinceEpoch,
+    }));
+    final sw = Stopwatch()..start();
+    try {
+      final uri =
+          Uri(scheme: 'http', host: targetIp, port: kHttpPort, path: '/text');
+      final req = await client.postUrl(uri);
+      req.bufferOutput = false;
+      req.contentLength = bytes.length;
+      req.headers.contentType = ContentType.json;
+      req.add(bytes);
+      final resp = await req.close();
+      final respBody = await resp.transform(utf8.decoder).join();
+      sw.stop();
+      if (resp.statusCode != HttpStatus.ok) {
+        throw HttpException('对端返回 ${resp.statusCode}: $respBody');
+      }
+
+      textMessages.insert(
+        0,
+        TextMessageRecord(
+          text: trimmed,
+          peerName: displayTargetName,
+          isOutgoing: true,
+          timestamp: DateTime.now(),
+        ),
+      );
+      transferHistory.insert(
+        0,
+        TransferTaskRecord(
+          fileName: '纯文本 (${trimmed.length} 字)',
+          totalBytes: bytes.length,
+          isUpload: true,
+          success: true,
+          durationSec: max(0.01, sw.elapsedMilliseconds / 1000.0),
+          avgMBps: 0.0,
+          timestamp: DateTime.now(),
+        ),
+      );
+      statusLog = '已发送纯文本 (${trimmed.length} 字) 到 $displayTargetName';
+      _safeNotify();
+      return true;
+    } catch (e) {
+      statusLog = '发送文本失败: $e';
+      _safeNotify();
+      return false;
+    }
+  }
+
+  /// 将纯文本直接保存为 .txt 文件存进 App 内文件库
+  Future<SavedFileEntry> saveTextAsFile(String text) async {
+    final now = DateTime.now();
+    final stamp =
+        '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_'
+        '${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}';
+    final path = await _uniqueFilePath(saveDirPath, 'text_$stamp.txt');
+    final file = File(path);
+    await file.writeAsString(text, flush: true);
+    await loadSavedFiles();
+    statusLog = '文本已保存为文件: ${file.uri.pathSegments.last}';
+    _safeNotify();
+    return savedFiles.firstWhere((e) => e.file.path == path);
   }
 
   Future<void> sendFileList(String targetIp, List<File> files) async {
